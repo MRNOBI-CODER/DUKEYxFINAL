@@ -41,6 +41,8 @@ QUEUE_LIMIT: int = _int_env("QUEUE_LIMIT", 50)
 YOUTUBE_DATA_API_KEY: str = os.getenv("YOUTUBE_DATA_API_KEY", "").strip()
 YTPROXY_URL: str = os.getenv("YTPROXY_URL", "").strip()
 YT_API_KEY: str = os.getenv("YT_API_KEY", "").strip()
+ZEFRON_API_KEY: str = os.getenv("ZEFRON_API_KEY", "").strip()
+ZEFRON_API_URL: str = os.getenv("ZEFRON_API_URL", "https://yt.zefronapi.me").strip().rstrip("/")
 
 # Optional env-injected cookies (raw Netscape or base64)
 COOKIES_CONTENT: str = os.getenv("COOKIES_CONTENT", "").strip()
