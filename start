@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -e
+echo "==========================================="
+echo "   DUKEY MUSIC v4.0 • EGO NETWORKS ENGINE  "
+echo "==========================================="
+exec python3 -m dukey

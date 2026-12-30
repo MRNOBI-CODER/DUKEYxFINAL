@@ -1,0 +1,24 @@
+{
+  "name": "DUKEY MUSIC v4.0",
+  "description": "100% Original Telegram Voice & Video Music Engine by EGO NETWORKS.",
+  "logo": "https://github.com/MRNOBI-CODER.png",
+  "keywords": ["telegram", "music", "voicechat", "dukey", "ego-networks"],
+  "stack": "container",
+  "env": {
+    "API_ID": {"description": "Telegram API ID from my.telegram.org", "required": true},
+    "API_HASH": {"description": "Telegram API Hash from my.telegram.org", "required": true},
+    "BOT_TOKEN": {"description": "Telegram Bot Token from @BotFather", "required": true},
+    "MONGO_DB_URI": {"description": "MongoDB Atlas Connection URI", "required": true},
+    "STRING_SESSION": {"description": "Pyrogram v2 / Kurigram String Session for Assistant", "required": true},
+    "OWNER_ID": {"description": "Numeric Telegram User ID of the Bot Owner", "required": true},
+    "LOGGER_ID": {"description": "Numeric Chat ID of your Log Group (-100...)", "required": true},
+    "BOT_NAME": {"description": "Display Brand Name", "value": "DUKEY MUSIC", "required": false},
+    "YOUTUBE_DATA_API_KEY": {"description": "Optional Free YouTube Data API v3 Key", "required": false},
+    "YTPROXY_URL": {"description": "Optional YouTube Download Proxy URL", "required": false},
+    "YT_API_KEY": {"description": "Optional YouTube Download Proxy API Key", "required": false},
+    "COOKIES_CONTENT": {"description": "Optional Netscape cookies.txt (raw or base64)", "required": false},
+    "SUPPORT_CHANNEL": {"description": "Updates Channel URL", "required": false},
+    "SUPPORT_CHAT": {"description": "Support Group URL", "required": false},
+    "FSUB_CHANNEL": {"description": "Optional Force-Subscribe Channel (@username or -100id)", "required": false}
+  }
+}

@@ -1,0 +1,14 @@
+aiofiles
+aiohttp
+dnspython
+kurigram==2.2.19
+motor>=3.3.0
+pillow>=11.0.0
+psutil
+py-tgcalls==2.2.0
+py-yt-search
+pymongo>=4.5.0
+python-dotenv
+requests
+tgcrypto
+yt-dlp
