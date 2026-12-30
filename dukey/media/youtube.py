@@ -1,4 +1,4 @@
-"""DUKEY MUSIC v4.0 — Zero-Copy YouTube Search & Multi-Fallback Download Engine."""
+"""DUKEY MUSIC v4.0 — Zero-Copy YouTube Search & Zefron / Proxy / yt-dlp Download Engine."""
 import asyncio
 import glob
 import os
@@ -8,6 +8,7 @@ import time
 from typing import Optional
 from urllib.parse import parse_qs, urlparse
 
+import aiohttp
 import requests
 import yt_dlp
 
@@ -76,6 +77,7 @@ class YouTubeEngine:
     def __init__(self):
         self._meta_cache: dict[str, tuple[float, dict]] = {}
         self._ttl = 600
+        self._dl_locks: dict[str, asyncio.Lock] = {}
 
     def _cache_get(self, key: str) -> Optional[dict]:
         item = self._meta_cache.get(key)
@@ -177,7 +179,6 @@ class YouTubeEngine:
         if results:
             return results
 
-        # Fallback: yt-dlp flat search
         def _ytdlp_search():
             opts = {"quiet": True, "no_warnings": True, "extract_flat": True, "skip_download": True}
             with yt_dlp.YoutubeDL(opts) as ydl:
@@ -213,6 +214,51 @@ class YouTubeEngine:
                 return item
         return None
 
+    async def _download_via_zefron(self, vid: str, is_video: bool, base: str) -> Optional[str]:
+        api_key = (getattr(config, "ZEFRON_API_KEY", "") or os.getenv("ZEFRON_API_KEY", "")).strip()
+        if not api_key:
+            return None
+        api_url = (getattr(config, "ZEFRON_API_URL", "") or os.getenv("ZEFRON_API_URL", "https://yt.zefronapi.me")).strip().rstrip("/")
+        media_type = "video" if is_video else "audio"
+        part = f"{base}.{media_type}.part"
+        params = {"url": vid, "type": media_type, "api_key": api_key}
+        timeout = aiohttp.ClientTimeout(total=None, connect=10, sock_read=60)
+
+        for attempt in range(3):
+            try:
+                async with aiohttp.ClientSession(timeout=timeout) as session:
+                    async with session.get(f"{api_url}/download", params=params) as r:
+                        ctype = r.headers.get("Content-Type", "")
+                        if r.status in (401, 403, 404):
+                            log.error(f"Zefron API refused request for {vid} (HTTP {r.status})")
+                            return None
+                        if r.status == 200 and ctype.startswith(("audio/", "video/", "application/octet-stream")):
+                            size = 0
+                            with open(part, "wb") as fp:
+                                async for chunk in r.content.iter_chunked(65536):
+                                    fp.write(chunk)
+                                    size += len(chunk)
+                            if size > 10_000 and size >= (r.content_length or 0):
+                                if is_video:
+                                    ext = "mp4"
+                                else:
+                                    ext = "webm" if "webm" in ctype else "mp3" if "mpeg" in ctype else "m4a"
+                                out_path = f"{base}.{ext}"
+                                os.replace(part, out_path)
+                                return out_path
+                        else:
+                            log.warning(f"Zefron API unexpected response for {vid}: HTTP {r.status}")
+            except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                log.warning(f"Zefron API attempt {attempt + 1} failed for {vid}: {type(exc).__name__}")
+            finally:
+                if os.path.exists(part):
+                    try:
+                        os.remove(part)
+                    except OSError:
+                        pass
+            await asyncio.sleep(2 * (attempt + 1))
+        return None
+
     def _download_via_proxy_sync(self, vid: str, is_video: bool, target_path: str) -> Optional[str]:
         if not config.YTPROXY_URL or not config.YT_API_KEY:
             return None
@@ -239,67 +285,75 @@ class YouTubeEngine:
     async def download(self, vid: str, is_video: bool = False) -> Optional[str]:
         os.makedirs("downloads", exist_ok=True)
         ext_pref = "mp4" if is_video else "m4a"
-        base = os.path.join("downloads", f"{vid}_{'v' if is_video else 'a'}")
+        mode_key = "v" if is_video else "a"
+        base = os.path.join("downloads", f"{vid}_{mode_key}")
 
-        # 1. Reuse existing downloaded file
-        for ext in (("mp4", "mkv", "webm") if is_video else ("m4a", "mp3", "webm", "opus")):
-            cand = f"{base}.{ext}"
-            if os.path.isfile(cand) and os.path.getsize(cand) > 0:
-                return cand
+        async with self._dl_locks.setdefault(f"{mode_key}:{vid}", asyncio.Lock()):
+            # 1. Reuse existing downloaded file
+            for ext in (("mp4", "mkv", "webm") if is_video else ("m4a", "mp3", "webm", "opus")):
+                cand = f"{base}.{ext}"
+                if os.path.isfile(cand) and os.path.getsize(cand) > 10_000:
+                    return cand
 
-        # 2. Optional Proxy API
-        if config.YTPROXY_URL and config.YT_API_KEY:
-            proxy_out = await asyncio.to_thread(self._download_via_proxy_sync, vid, is_video, f"{base}.{ext_pref}")
-            if proxy_out:
-                return proxy_out
+            # 2. Zefron API (primary cookie-free high-speed path)
+            if getattr(config, "ZEFRON_API_KEY", "") or os.getenv("ZEFRON_API_KEY", ""):
+                zefron_out = await self._download_via_zefron(vid, is_video, base)
+                if zefron_out:
+                    return zefron_out
 
-        # 3. Direct yt-dlp multi-client with optional cookies.txt
-        url = f"https://www.youtube.com/watch?v={vid}"
-        cookie_file = get_valid_cookie_file()
-        client_sets = [
-            {"youtube": {"player_client": ["android_vr", "tv_embedded"]}},
-            {"youtube": {"player_client": ["ios", "android"]}},
-            {"youtube": {"player_client": ["web"]}},
-        ]
+            # 3. Optional generic Proxy API
+            if config.YTPROXY_URL and config.YT_API_KEY:
+                proxy_out = await asyncio.to_thread(self._download_via_proxy_sync, vid, is_video, f"{base}.{ext_pref}")
+                if proxy_out:
+                    return proxy_out
 
-        def _run_ytdlp(ex_args: dict) -> Optional[str]:
-            opts = {
-                "format": (
-                    "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best"
-                    if is_video
-                    else "bestaudio[ext=m4a]/bestaudio/best"
-                ),
-                "outtmpl": base + ".%(ext)s",
-                "quiet": True,
-                "no_warnings": True,
-                "noplaylist": True,
-                "geo_bypass": True,
-                "nocheckcertificate": True,
-                "extractor_args": ex_args,
-            }
-            if is_video:
-                opts["merge_output_format"] = "mp4"
-            if cookie_file:
-                opts["cookiefile"] = cookie_file
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(url, download=True)
-                out = ydl.prepare_filename(info)
-                if os.path.isfile(out) and os.path.getsize(out) > 0:
-                    return out
-                for ext in ("m4a", "webm", "mp3", "opus", "mp4", "mkv"):
-                    cand = f"{base}.{ext}"
-                    if os.path.isfile(cand) and os.path.getsize(cand) > 0:
-                        return cand
+            # 4. Direct yt-dlp multi-client with optional cookies.txt
+            url = f"https://www.youtube.com/watch?v={vid}"
+            cookie_file = get_valid_cookie_file()
+            client_sets = [
+                {"youtube": {"player_client": ["android_vr", "tv_embedded"]}},
+                {"youtube": {"player_client": ["ios", "android"]}},
+                {"youtube": {"player_client": ["web"]}},
+            ]
+
+            def _run_ytdlp(ex_args: dict) -> Optional[str]:
+                opts = {
+                    "format": (
+                        "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best"
+                        if is_video
+                        else "bestaudio[ext=m4a]/bestaudio/best"
+                    ),
+                    "outtmpl": base + ".%(ext)s",
+                    "quiet": True,
+                    "no_warnings": True,
+                    "noplaylist": True,
+                    "geo_bypass": True,
+                    "nocheckcertificate": True,
+                    "extractor_args": ex_args,
+                }
+                if is_video:
+                    opts["merge_output_format"] = "mp4"
+                if cookie_file:
+                    opts["cookiefile"] = cookie_file
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    info = ydl.extract_info(url, download=True)
+                    out = ydl.prepare_filename(info)
+                    if os.path.isfile(out) and os.path.getsize(out) > 0:
+                        return out
+                    for ext in ("m4a", "webm", "mp3", "opus", "mp4", "mkv"):
+                        cand = f"{base}.{ext}"
+                        if os.path.isfile(cand) and os.path.getsize(cand) > 0:
+                            return cand
+                return None
+
+            for ex in client_sets:
+                try:
+                    path = await asyncio.to_thread(_run_ytdlp, ex)
+                    if path:
+                        return path
+                except Exception as exc:
+                    log.warning(f"yt-dlp ({ex}) failed for {vid}: {exc}")
             return None
-
-        for ex in client_sets:
-            try:
-                path = await asyncio.to_thread(_run_ytdlp, ex)
-                if path:
-                    return path
-            except Exception as exc:
-                log.warning(f"yt-dlp ({ex}) failed for {vid}: {exc}")
-        return None
 
 
 yt_engine = YouTubeEngine()
